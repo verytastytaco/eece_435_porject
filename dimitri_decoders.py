@@ -19,6 +19,8 @@ Quick start (Python 3.10+, from the directory containing this file):
     python dimitri_decoders.py run --out demo
     python dimitri_decoders.py plot --out demo
 
+Pressing Run in an editor runs the quick validation and prints the full-run commands.
+
 Shared threshold check and team-plan run:
     python dimitri_decoders.py validate --threshold
     python dimitri_decoders.py run --full --out study
@@ -46,6 +48,7 @@ correction union-find returns.
 
 import argparse
 import csv
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -350,6 +353,13 @@ def make_figures(folder, points, alpha, epsilon):
 # 4. Command-line entry point
 
 def main():
+    if not sys.argv[1:]:
+        validate_small_code()
+        print("\nFor the full study, enter these commands in the project terminal:")
+        print("  python dimitri_decoders.py run --full --out study")
+        print("  python dimitri_decoders.py plot --out study")
+        return
+
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("validate", help="Check exact weights and decoder behavior.")
