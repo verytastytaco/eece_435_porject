@@ -21,6 +21,10 @@ Quick start (Python 3.10+, from the directory containing this file):
 
 Pressing Run in an editor runs the quick validation and prints the full-run commands.
 
+In a Colab or Jupyter cell, run this file's contents once, then use:
+    main(["run", "--full", "--out", "study"])
+    main(["plot", "--out", "study"])
+
 Shared threshold check and team-plan run:
     python dimitri_decoders.py validate --threshold
     python dimitri_decoders.py run --full --out study
@@ -352,15 +356,26 @@ def make_figures(folder, points, alpha, epsilon):
 
 # 4. Command-line entry point
 
-def main():
-    if not sys.argv[1:]:
+def main(argv=None):
+    """Run a project command from the terminal or an explicit list in a notebook."""
+    in_kernel = Path(sys.argv[0]).stem in {"colab_kernel_launcher", "ipykernel_launcher"}
+    if argv is None:
+        # A notebook cell inherits the kernel's flags and connection filename.
+        # IPython's %run sets argv[0] to the script, so its arguments still work.
+        argv = [] if in_kernel else sys.argv[1:]
+    if not argv:
         validate_small_code()
-        print("\nFor the full study, enter these commands in the project terminal:")
-        print("  python dimitri_decoders.py run --full --out study")
-        print("  python dimitri_decoders.py plot --out study")
+        if in_kernel:
+            print("\nFor the full study, run these in the next notebook cell:")
+            print('  main(["run", "--full", "--out", "study"])')
+            print('  main(["plot", "--out", "study"])')
+        else:
+            print("\nFor the full study, enter these commands in the project terminal:")
+            print("  python dimitri_decoders.py run --full --out study")
+            print("  python dimitri_decoders.py plot --out study")
         return
 
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog="dimitri_decoders.py", description="EECE 435 decoder experiments")
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("validate", help="Check exact weights and decoder behavior.")
     check.add_argument("--threshold", action="store_true", help="Also scan around p = 10.3%%.")
@@ -377,7 +392,7 @@ def main():
     plot.add_argument("--epsilon", type=float, default=0.2, help="ε for the excess-weight comparison.")
     for cmd in (check, run, plot):
         cmd.add_argument("--out", type=Path, default=Path("decoder_results"), help="Results directory.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.command == "plot":
         if not all(np.isfinite(v) and v >= 0 for v in (args.alpha, args.epsilon)):
             parser.error("Reference slacks must be finite and nonnegative.")
