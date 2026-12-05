@@ -1,4 +1,4 @@
-"""EECE 435 U5 | Dimitri Nassar's decoder experiments.
+"""EECE 435 U5 | Union find with multiplicative slack
 
 Each shot flips data qubits independently with probability p on a rotated
 surface code. Checks are perfect. We compute the cheapest correction in each
