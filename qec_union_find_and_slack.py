@@ -430,3 +430,18 @@ def main(argv=None):
 
 if __name__ == "__main__":
     main()
+
+"""
+run this if you want to run it in one go on one core:
+    python dimitri_decoders.py run --full --out "Results_full"
+    
+run these in different terminals if you want to use multiple cores:
+    python dimitri_decoders.py run --full --percent 2 6 12 --out "Results_full"
+    python dimitri_decoders.py run --full --percent 3 7 10 --out "Results_full"
+    python dimitri_decoders.py run --full --percent 4 5 11 --out "Results_full"
+    python dimitri_decoders.py run --full --percent 8 9 --out "Results_full"
+
+
+When all runs are finished, run this to plot the graphs:
+    python dimitri_decoders.py plot --out "Results_full"
+"""
