@@ -15,9 +15,9 @@ Reading the results:
 
 Quick start (Python 3.10+, from the directory containing this file):
     python -m pip install numpy scipy matplotlib pymatching==2.4.0 ldpc==2.4.1
-    python dimitri_decoders.py validate
-    python dimitri_decoders.py run --out demo
-    python dimitri_decoders.py plot --out demo
+    python qec_union_find_and_slack.py validate
+    python qec_union_find_and_slack.py run --out demo
+    python qec_union_find_and_slack.py plot --out demo
 
 Pressing Run in an editor runs the quick validation and prints the full-run commands.
 
@@ -26,9 +26,9 @@ In a Colab or Jupyter cell, run this file's contents once, then use:
     main(["plot", "--out", "study"])
 
 Shared threshold check and team-plan run:
-    python dimitri_decoders.py validate --threshold
-    python dimitri_decoders.py run --full --out study
-    python dimitri_decoders.py plot --out study
+    python qec_union_find_and_slack.py validate --threshold
+    python qec_union_find_and_slack.py run --full --out study
+    python qec_union_find_and_slack.py plot --out study
 
 The demo uses 500 shots at d = 5, 9, 13 and p = 3%, 5%, 7%. The full run uses
 100,000 per point, d = 5, 9, ..., 41 (small distances first), and p = 2% to
@@ -371,11 +371,11 @@ def main(argv=None):
             print('  main(["plot", "--out", "study"])')
         else:
             print("\nFor the full study, enter these commands in the project terminal:")
-            print("  python dimitri_decoders.py run --full --out study")
-            print("  python dimitri_decoders.py plot --out study")
+            print("  python qec_union_find_and_slack.py run --full --out study")
+            print("  python qec_union_find_and_slack.py plot --out study")
         return
 
-    parser = argparse.ArgumentParser(prog="dimitri_decoders.py", description="EECE 435 decoder experiments")
+    parser = argparse.ArgumentParser(prog="qec_union_find_and_slack.py", description="EECE 435 Union decoder")
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("validate", help="Check exact weights and decoder behavior.")
     check.add_argument("--threshold", action="store_true", help="Also scan around p = 10.3%%.")
