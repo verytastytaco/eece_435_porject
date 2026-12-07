@@ -41,6 +41,8 @@ is saved before the next starts and reused on subsequent runs.
 One .npz per point contains aligned shot arrays w_right, w_wrong, uf_weight,
 uf_failed plus scalar distance, percent, shots and seed. Right/wrong are
 relative to the sampled error. The plot command reads only these files.
+The plots against distance show 0.5%, 1.5%, 2.5%, 3%, 5%, 7%, 9%, and 12%
+when those results are available.
 
 decoder_summary.csv gives counts and weights. crossovers.csv reports the
 first sampled distance where mean εW* reaches mean Δ for each (p, ε).
@@ -72,6 +74,7 @@ EPSILON_PERCENT = (2, 5, 10, 20, 30, 50)
 STUDY_RATES = (3, 5, 7)  # Physical error rates for the multiplicative study.
 LOW_RATES = (0.5, 1.5, 2.5)
 FULL_RATES = (*range(2, 13), *LOW_RATES)
+PLOT_RATES = (*LOW_RATES, *STUDY_RATES, 9, 12)
 BATCH = 256              # Limit memory independently of the requested shot count.
 
 
@@ -322,7 +325,7 @@ def make_figures(folder, points, alpha, epsilon):
         plt.close(fig)
 
     rates = sorted({pt.percent for pt in points})
-    selected = [p for p in rates if p in (*LOW_RATES, *STUDY_RATES)] or rates
+    selected = [p for p in rates if p in PLOT_RATES] or rates
     columns = 2 if len(selected) > 3 else 1
     rows = (len(selected) + columns - 1) // columns
     # One panel per physical error rate keeps the six slack curves readable.
