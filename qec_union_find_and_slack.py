@@ -51,6 +51,16 @@ The shaded bands are pointwise 95% Wilson intervals. The reference lines in
 the excess-weight figure default to α = 0.25 and ε = 0.20; change them with
 plot --alpha and --epsilon.
 
+The same plot command writes six additional figures and two CSVs in analysis/.
+The figures cover every saved (d, p) and show paired logical outcomes, the
+wrong corrections that fit within union-find's actual weight, excess-weight
+percentiles, budget exceedances, critical ε, and normalized weight and gap.
+analysis_metrics.csv includes counts, failure fractions, and confidence
+intervals for each decoder's failure fraction. An undefined conditional rate
+is nan. For a shot with W* = 0 and Δ > 0, its critical ε is infinite because
+no finite ε gives enough slack. epsilon_breakdown_distances.csv reports the
+first sampled d reaching 10%, 50%, and 90% failure for each p and fixed ε.
+
 Method detail for the report: the ldpc peeling graph has one shared boundary
 node. Its check is redundant, so the allowed corrections are exactly those
 of the planar patch. This choice can affect cluster growth and which valid
@@ -71,6 +81,9 @@ from scipy import sparse
 
 
 EPSILON_PERCENT = (2, 5, 10, 20, 30, 50)
+FAILURE_TARGETS = (10, 50, 90)
+DEFAULT_ALPHA = 0.25
+DEFAULT_EPSILON = 0.2
 STUDY_RATES = (3, 5, 7)  # Physical error rates for the multiplicative study.
 LOW_RATES = (0.5, 1.5, 2.5)
 FULL_RATES = (*range(2, 13), *LOW_RATES)
@@ -256,6 +269,79 @@ def run_point(code, percent, shots, seed, folder):
 
 # 3. Analysis from saved shots
 
+def wilson_interval(counts, shots):
+    """Pointwise 95% Wilson interval for a binomial fraction."""
+    n = np.asarray(shots)
+    rate = np.asarray(counts) / n
+    z = 1.96
+    center = (rate + z**2 / (2 * n)) / (1 + z**2 / n)
+    radius = z * np.sqrt(rate * (1 - rate) / n + z**2 / (4 * n**2)) / (1 + z**2 / n)
+    return np.maximum(0, center - radius), np.minimum(1, center + radius)
+
+
+def relative_to_minimum(weight, best):
+    """Compute weight/W*, including the conventions for a zero minimum."""
+    ratio = np.where(weight == 0, 0.0, np.inf)
+    np.divide(weight, best, out=ratio, where=best > 0)
+    return ratio
+
+
+def shot_metrics(distance, best, gap, excess, uf_failed, alpha, epsilon):
+    """Summarize paired outcomes, budget comparisons, and empirical ε targets."""
+    shots = len(best)
+    zero_slack_failed = gap == 0
+    uf_succeeded = ~uf_failed
+    wrong_fits = gap <= excess
+    exceeds_alpha = excess / distance > alpha
+    exceeds_epsilon = relative_to_minimum(excess, best) > epsilon
+
+    zero_slack_failures = np.count_nonzero(zero_slack_failed)
+    uf_failures = np.count_nonzero(uf_failed)
+    zero_slack_only = np.count_nonzero(zero_slack_failed & uf_succeeded)
+    uf_only = np.count_nonzero(uf_failed & ~zero_slack_failed)
+    wrong_fits_count = np.count_nonzero(wrong_fits)
+    lo, hi = wilson_interval([zero_slack_failures, uf_failures], shots)
+    median, p95, p99 = np.percentile(excess, [50, 95, 99])
+
+    # The kth smallest Δ/W* is the first ε permitting at least k failures.
+    critical_epsilon = relative_to_minimum(gap, best)
+    ranks = [(shots * target - 1) // 100 for target in FAILURE_TARGETS]
+    critical_at_target = np.partition(critical_epsilon, ranks)[ranks]
+    metrics = {
+        "zero_slack_failures": zero_slack_failures,
+        "zero_slack_only_failures": zero_slack_only,
+        "uf_only_failures": uf_only,
+        "zero_slack_failure_rate": zero_slack_failures / shots,
+        "zero_slack_ci_low": lo[0],
+        "zero_slack_ci_high": hi[0],
+        "uf_failure_rate": uf_failures / shots,
+        "uf_ci_low": lo[1],
+        "uf_ci_high": hi[1],
+        "uf_minus_zero_slack_rate": (uf_only - zero_slack_only) / shots,
+        "decoder_disagreement_rate": (uf_only + zero_slack_only) / shots,
+        "wrong_fits_shots": wrong_fits_count,
+        "wrong_fits_rate": wrong_fits_count / shots,
+        "wrong_fits_positive_gap_rate": np.mean(wrong_fits & ~zero_slack_failed),
+        "uf_success_with_wrong_fit_rate": np.mean(wrong_fits & uf_succeeded),
+        "uf_failure_given_wrong_fit": np.count_nonzero(uf_failed & wrong_fits) / wrong_fits_count
+        if wrong_fits_count else np.nan,
+        "nonminimum_weight_rate": np.mean(excess > 0),
+        "median_excess_per_d": median / distance,
+        "p95_excess_per_d": p95 / distance,
+        "p99_excess_per_d": p99 / distance,
+        "exceeds_alpha_rate": np.mean(exceeds_alpha),
+        "exceeds_epsilon_rate": np.mean(exceeds_epsilon),
+        "success_exceeds_alpha_rate": np.mean(uf_succeeded & exceeds_alpha),
+        "success_exceeds_epsilon_rate": np.mean(uf_succeeded & exceeds_epsilon),
+        "mean_minimum_per_qubit": best.mean() / distance**2,
+        "mean_gap_per_d": gap.mean() / distance,
+        "infinite_critical_epsilon_rate": np.mean(np.isinf(critical_epsilon)),
+    }
+    metrics.update({f"epsilon_for_{target}pct": value
+                    for target, value in zip(FAILURE_TARGETS, critical_at_target)})
+    return metrics
+
+
 @dataclass
 class Point:
     distance: int
@@ -267,19 +353,23 @@ class Point:
     max_excess: int
     uf_failures: int
     epsilon_failures: dict[int, int]
+    metrics: dict[str, int | float]
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, alpha=DEFAULT_ALPHA, epsilon=DEFAULT_EPSILON):
         with np.load(path) as data:
+            distance = int(data["distance"])
+            percent = float(data["percent"])
             best = np.minimum(data["w_right"], data["w_wrong"])
             gap = data["w_wrong"] - best
             excess = data["uf_weight"] - best
+            uf_failed = data["uf_failed"].astype(bool, copy=False)
             # Equality counts as failure. Integer comparisons preserve equality
             # exactly, even for epsilon values such as 0.30.
             counts = {e: int(np.count_nonzero(100 * gap <= e * best)) for e in EPSILON_PERCENT}
-            return cls(int(data["distance"]), float(data["percent"]), len(best),
-                       best.mean(), gap.mean(), excess.mean(), int(excess.max()),
-                       int(data["uf_failed"].sum()), counts)
+        metrics = shot_metrics(distance, best, gap, excess, uf_failed, alpha, epsilon)
+        return cls(distance, percent, len(best), best.mean(), gap.mean(), excess.mean(),
+                   int(excess.max()), np.count_nonzero(uf_failed), counts, metrics)
 
 
 def write_tables(folder, points):
@@ -305,13 +395,10 @@ def write_tables(folder, points):
 
 def plot_rates(ax, x, counts, shots, label):
     """Draw a failure fraction with its pointwise 95% binomial Wilson interval."""
-    n = np.asarray(shots)
-    rate = np.asarray(counts) / n
-    z = 1.96
-    center = (rate + z**2 / (2*n)) / (1 + z**2/n)
-    radius = z * np.sqrt(rate*(1-rate)/n + z**2/(4*n**2)) / (1 + z**2/n)
+    rate = np.asarray(counts) / np.asarray(shots)
+    lower, upper = wilson_interval(counts, shots)
     line, = ax.plot(x, rate, ".-", label=label)
-    ax.fill_between(x, center - radius, center + radius, color=line.get_color(), alpha=0.12)
+    ax.fill_between(x, lower, upper, color=line.get_color(), alpha=0.12)
 
 
 def make_figures(folder, points, alpha, epsilon):
@@ -372,7 +459,129 @@ def make_figures(folder, points, alpha, epsilon):
     save(fig, "union_find_failure.png")
 
 
-# 4. Command-line entry point
+# 4. Report figures and tables
+
+def write_analysis_tables(folder, points, alpha, epsilon):
+    with (folder / "analysis_metrics.csv").open("w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(["distance", "p", "shots", "alpha", "epsilon",
+                         "uf_failures", *points[0].metrics])
+        for pt in points:
+            writer.writerow([pt.distance, pt.percent / 100, pt.shots, alpha, epsilon,
+                             pt.uf_failures, *pt.metrics.values()])
+
+    with (folder / "epsilon_breakdown_distances.csv").open("w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(["p", "epsilon", "min_d_tested", "max_d_tested", "peak_failure_rate",
+                         *(f"first_d_at_{target}pct_failure" for target in FAILURE_TARGETS)])
+        for p in sorted({pt.percent for pt in points}):
+            series = [pt for pt in points if pt.percent == p]
+            for e in EPSILON_PERCENT:
+                peak = max(pt.epsilon_failures[e] / pt.shots for pt in series)
+                first_distances = [
+                    next((pt.distance for pt in series
+                          if 100 * pt.epsilon_failures[e] >= target * pt.shots), "not reached")
+                    for target in FAILURE_TARGETS
+                ]
+                writer.writerow([p / 100, e / 100, series[0].distance, series[-1].distance,
+                                 peak, *first_distances])
+
+
+def make_analysis_figures(folder, points, alpha, epsilon):
+    """Draw compact overviews even when the saved results span many rates."""
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import Normalize, SymLogNorm
+
+    rates = sorted({pt.percent for pt in points})
+    distances = sorted({pt.distance for pt in points})
+    rate_rows = {p: i for i, p in enumerate(rates)}
+    distance_cols = {d: i for i, d in enumerate(distances)}
+    fraction = Normalize(0, 1)
+    rare_events = SymLogNorm(linthresh=0.0001, vmin=0, vmax=1)
+    largest_difference = max(abs(pt.metrics["uf_minus_zero_slack_rate"]) for pt in points)
+    difference_limit = max(0.001, largest_difference)
+    differences = Normalize(-difference_limit, difference_limit)
+
+    def heatmaps(filename, heading, panels, note):
+        rows = (len(panels) + 1) // 2
+        fig, axes = plt.subplots(rows, 2, figsize=(12, 4.4 * rows), layout="constrained")
+        for ax, (key, title, scale, unit) in zip(axes.flat, panels):
+            grid = np.full((len(rates), len(distances)), np.nan)
+            for pt in points:
+                grid[rate_rows[pt.percent], distance_cols[pt.distance]] = pt.metrics[key]
+            cmap = "PuOr_r" if key == "uf_minus_zero_slack_rate" else "viridis"
+            image = ax.imshow(np.ma.masked_invalid(grid), origin="lower", aspect="auto",
+                              interpolation="nearest", norm=scale,
+                              cmap=plt.get_cmap(cmap).with_extremes(bad="#eeeeee"))
+            for row, col in np.argwhere(np.isposinf(grid)):
+                ax.text(col, row, "∞", ha="center", va="center", fontsize=8)
+            ax.set_xticks(range(len(distances)), distances)
+            ax.set_yticks(range(len(rates)), [f"{p:g}" for p in rates])
+            ax.tick_params(labelsize=8, length=0)
+            ax.set(title=title, xlabel="Code distance d", ylabel="Sampled bit-flip rate p (%)")
+            colorbar = fig.colorbar(image, ax=ax, label=unit, shrink=0.95)
+            colorbar.ax.tick_params(labelsize=8)
+        fig.suptitle(heading)
+        fig.supxlabel(note, fontsize=9)
+        fig.savefig(folder / filename, dpi=180)
+        plt.close(fig)
+
+    heatmaps("decoder_comparison.png", "Zero-slack matching and union-find on the same shots", [
+        ("zero_slack_failure_rate", "Zero-slack logical failures", rare_events, "Fraction of shots"),
+        ("uf_failure_rate", "Union-find logical failures", rare_events, "Fraction of shots"),
+        ("uf_minus_zero_slack_rate", "Union-find minus zero-slack failure rate", differences,
+         "Difference in failure fraction"),
+        ("decoder_disagreement_rate", "Exactly one decoder fails", rare_events, "Fraction of shots"),
+    ], "Paired counts and pointwise confidence intervals are in analysis_metrics.csv.")
+
+    heatmaps("wrong_correction_opportunity.png", "When a wrong correction fits the union-find weight", [
+        ("wrong_fits_rate", "Wrong correction fits", fraction, "Fraction of shots"),
+        ("wrong_fits_positive_gap_rate", "Wrong correction fits despite a positive gap",
+         fraction, "Fraction of shots"),
+        ("uf_success_with_wrong_fit_rate", "Union-find succeeds and a wrong correction fits",
+         fraction, "Fraction of shots"),
+        ("uf_failure_given_wrong_fit", "Union-find fails when a wrong correction fits",
+         fraction, "Fraction among shots where it fits"),
+    ], "A wrong correction fits when Δ ≤ |C| − W*. Gray cells have no estimate.")
+
+    largest_p99 = max(pt.metrics["p99_excess_per_d"] for pt in points)
+    normalized_excess = Normalize(0, max(0.1, largest_p99))
+    heatmaps("excess_weight_percentiles.png", "Distribution of union-find excess weight", [
+        ("nonminimum_weight_rate", "Union-find uses extra weight", fraction, "Fraction of shots"),
+        ("median_excess_per_d", "Median excess", normalized_excess, "Excess weight / d"),
+        ("p95_excess_per_d", "95th-percentile excess", normalized_excess, "Excess weight / d"),
+        ("p99_excess_per_d", "99th-percentile excess", normalized_excess, "Excess weight / d"),
+    ], "The three percentiles use the same scale in units of code distance.")
+
+    heatmaps("budget_exceedance.png", f"Reference budgets at α = {alpha:g} and ε = {epsilon:g}", [
+        ("exceeds_alpha_rate", "Exceeds additive budget αd", fraction, "Fraction of shots"),
+        ("exceeds_epsilon_rate", "Exceeds multiplicative budget εW*", fraction, "Fraction of shots"),
+        ("success_exceeds_alpha_rate", "Succeeds and exceeds additive budget", fraction, "Fraction of shots"),
+        ("success_exceeds_epsilon_rate", "Succeeds and exceeds multiplicative budget",
+         fraction, "Fraction of shots"),
+    ], "Every panel uses all shots at its (d, p) as the denominator.")
+
+    finite_thresholds = [
+        pt.metrics[f"epsilon_for_{target}pct"] for pt in points for target in FAILURE_TARGETS
+        if np.isfinite(pt.metrics[f"epsilon_for_{target}pct"])
+    ]
+    epsilon_scale = SymLogNorm(linthresh=0.05, vmin=0, vmax=max([0.05, *finite_thresholds]))
+    heatmaps("critical_epsilon.png", "Multiplicative slack needed to reach each failure rate", [
+        *((f"epsilon_for_{target}pct", f"ε for at least {target}% worst-case failure",
+           epsilon_scale, "Smallest ε") for target in FAILURE_TARGETS),
+        ("infinite_critical_epsilon_rate", "Failure unavailable at any finite ε", fraction,
+         "Fraction of shots"),
+    ], "∞ marks a failure target that no finite ε reaches in the saved shots.")
+
+    max_density = max(pt.metrics["mean_minimum_per_qubit"] for pt in points)
+    heatmaps("weight_and_gap_scaling.png", "Scaling of the minimum weight and logical gap", [
+        ("mean_minimum_per_qubit", "Mean minimum correction weight / d²",
+         Normalize(0, max(0.01, max_density)), "Mean W* / d²"),
+        ("mean_gap_per_d", "Mean logical gap / d", fraction, "Mean Δ / d"),
+    ], "Read across a row to see how the normalized means change with distance at fixed p.")
+
+
+# 5. Command-line entry point
 
 def main(argv=None):
     """Run a project command from the terminal or an explicit list in a notebook."""
@@ -407,21 +616,28 @@ def main(argv=None):
     for cmd in (check, run):
         cmd.add_argument("--seed", type=int, default=435, help="Seed for the noise samples.")
     plot = commands.add_parser("plot", help="Create CSV tables and figures from saved shots.")
-    plot.add_argument("--alpha", type=float, default=0.25, help="α for the excess-weight comparison.")
-    plot.add_argument("--epsilon", type=float, default=0.2, help="ε for the excess-weight comparison.")
+    plot.add_argument("--alpha", type=float, default=DEFAULT_ALPHA, help="α for the excess-weight comparison.")
+    plot.add_argument("--epsilon", type=float, default=DEFAULT_EPSILON, help="ε for the excess-weight comparison.")
     for cmd in (check, run, plot):
         cmd.add_argument("--out", type=Path, default=Path("decoder_results"), help="Results directory.")
     args = parser.parse_args(argv)
     if args.command == "plot":
         if not all(np.isfinite(v) and v >= 0 for v in (args.alpha, args.epsilon)):
             parser.error("Reference slacks must be finite and nonnegative.")
-        points = sorted((Point.load(path) for path in args.out.glob("d*_p*.npz")),
-                        key=lambda pt: (pt.distance, pt.percent))
+        points = sorted(
+            (Point.load(path, args.alpha, args.epsilon) for path in args.out.glob("d*_p*.npz")),
+            key=lambda pt: (pt.distance, pt.percent),
+        )
         if not points:
             parser.error(f"No saved shots in {args.out}. Use the run command first.")
         write_tables(args.out, points)
         make_figures(args.out, points, args.alpha, args.epsilon)
         print(f"Wrote summaries and figures for {len(points)} points in {args.out}.")
+        analysis = args.out / "analysis"
+        analysis.mkdir(exist_ok=True)
+        write_analysis_tables(analysis, points, args.alpha, args.epsilon)
+        make_analysis_figures(analysis, points, args.alpha, args.epsilon)
+        print(f"Wrote detailed analysis in {analysis}.")
         return
 
     if args.seed < 0 or (args.shots is not None and args.shots < 1):
