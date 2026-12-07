@@ -30,9 +30,14 @@ Shared threshold check and team-plan run:
     python qec_union_find_and_slack.py run --full --out study
     python qec_union_find_and_slack.py plot --out study
 
+To add only the three low error rates to a completed run, use its output folder.
+    python qec_union_find_and_slack.py run --full --percent 0.5 1.5 2.5 --out study
+    python qec_union_find_and_slack.py plot --out study
+
 The demo uses 500 shots at d = 5, 9, 13 and p = 3%, 5%, 7%. The full run uses
-100,000 per point, d = 5, 9, ..., 41 (small distances first), and p = 2% to
-12% in one-percent steps. Each completed point is saved before the next starts.
+100,000 per point at d = 5, 9, ..., 41 (small distances first). It covers
+0.5%, 1.5%, 2.5%, and every whole rate from 2% to 12%. Each completed point
+is saved before the next starts and reused on subsequent runs.
 One .npz per point contains aligned shot arrays w_right, w_wrong, uf_weight,
 uf_failed plus scalar distance, percent, shots and seed. Right/wrong are
 relative to the sampled error. The plot command reads only these files.
@@ -65,6 +70,8 @@ from scipy import sparse
 
 EPSILON_PERCENT = (2, 5, 10, 20, 30, 50)
 STUDY_RATES = (3, 5, 7)  # Physical error rates for the multiplicative study.
+LOW_RATES = (0.5, 1.5, 2.5)
+FULL_RATES = (*range(2, 13), *LOW_RATES)
 BATCH = 256              # Limit memory independently of the requested shot count.
 
 
@@ -219,7 +226,9 @@ def validate_threshold(shots, seed, folder):
 
 def run_point(code, percent, shots, seed, folder):
     """Save a finished point atomically so interrupted sweeps can be resumed."""
-    path = folder / f"d{code.distance:02d}_p{percent:02d}.npz"
+    # Preserve the filenames of previously simulated whole-percent points.
+    rate = f"{abs(percent):05.2f}".rstrip("0").rstrip(".")
+    path = folder / f"d{code.distance:02d}_p{rate}.npz"
     if path.exists():
         with np.load(path) as saved:
             if (int(saved["shots"]), int(saved["seed"])) != (shots, seed):
@@ -227,7 +236,7 @@ def run_point(code, percent, shots, seed, folder):
         print(f"Already complete: {path}", flush=True)
         return
 
-    print(f"d={code.distance}, p={percent}%, {shots:,} shots", flush=True)
+    print(f"d={code.distance}, p={percent:g}%, {shots:,} shots", flush=True)
     batches = []
     for syndromes, parity in sample_batches(code, percent / 100, shots, seed):
         right, wrong = code.class_weights(syndromes, parity)
@@ -248,7 +257,7 @@ def run_point(code, percent, shots, seed, folder):
 @dataclass
 class Point:
     distance: int
-    percent: int
+    percent: float
     shots: int
     mean_best: float
     mean_gap: float
@@ -266,7 +275,7 @@ class Point:
             # Equality counts as failure. Integer comparisons preserve equality
             # exactly, even for epsilon values such as 0.30.
             counts = {e: int(np.count_nonzero(100 * gap <= e * best)) for e in EPSILON_PERCENT}
-            return cls(int(data["distance"]), int(data["percent"]), len(best),
+            return cls(int(data["distance"]), float(data["percent"]), len(best),
                        best.mean(), gap.mean(), excess.mean(), int(excess.max()),
                        int(data["uf_failed"].sum()), counts)
 
@@ -313,14 +322,18 @@ def make_figures(folder, points, alpha, epsilon):
         plt.close(fig)
 
     rates = sorted({pt.percent for pt in points})
-    selected = [p for p in STUDY_RATES if p in rates] or rates
+    selected = [p for p in rates if p in (*LOW_RATES, *STUDY_RATES)] or rates
+    columns = 2 if len(selected) > 3 else 1
+    rows = (len(selected) + columns - 1) // columns
     # One panel per physical error rate keeps the six slack curves readable.
     for name, ylabel in [("epsilon_failure", "Worst-case logical failure probability"),
                          ("mean_gap", "Mean weight (qubits)"),
                          ("union_find_excess", "Weight above minimum (qubits)")]:
-        fig, axes = plt.subplots(len(selected), 1, figsize=(7, 3 * len(selected)),
+        fig, axes = plt.subplots(rows, columns, figsize=(7 * columns, 3 * rows),
                                  squeeze=False, layout="constrained")
-        for p, ax in zip(selected, axes[:, 0]):
+        for ax in axes.flat[len(selected):]:
+            ax.set_visible(False)
+        for p, ax in zip(selected, axes.flat):
             series = [pt for pt in points if pt.percent == p]
             ds = np.array([pt.distance for pt in series])
             best = np.array([pt.mean_best for pt in series])
@@ -337,7 +350,7 @@ def make_figures(folder, points, alpha, epsilon):
                 ax.plot(ds, [pt.max_excess for pt in series], ".:", label="Largest observed")
                 ax.plot(ds, alpha * ds, "--", label=f"αd (α = {alpha:g})")
                 ax.plot(ds, epsilon * best, "-.", label=f"Mean εW* (ε = {epsilon:g})")
-            ax.set(title=f"Physical bit-flip rate p = {p}%", xlabel="Code distance d", ylabel=ylabel)
+            ax.set(title=f"Physical bit-flip rate p = {p:g}%", xlabel="Code distance d", ylabel=ylabel)
             ax.grid(alpha=0.2)
             ax.legend(ncol=2, fontsize=8)
         save(fig, f"{name}.png")
@@ -383,7 +396,8 @@ def main(argv=None):
     run = commands.add_parser("run", help="Simulate and save one file per (d, p).")
     run.add_argument("--full", action="store_true", help="Use the team plan's full sweep.")
     run.add_argument("--distances", nargs="+", type=int, help="Override the odd distances.")
-    run.add_argument("--percent", nargs="+", type=int, help="Override physical rates in whole percent.")
+    run.add_argument("--percent", nargs="+", type=float,
+                     help="Override physical rates in percent (for example, 0.5 1.5 2.5).")
     run.add_argument("--shots", type=int, help="Override the shots per (d, p).")
     for cmd in (check, run):
         cmd.add_argument("--seed", type=int, default=435, help="Seed for the noise samples.")
@@ -414,12 +428,13 @@ def main(argv=None):
         return
 
     distances = args.distances or (range(5, 42, 4) if args.full else (5, 9, 13))
-    rates = args.percent or (range(2, 13) if args.full else STUDY_RATES)
+    rates = args.percent or (FULL_RATES if args.full else STUDY_RATES)
     shots = args.shots or (100_000 if args.full else 500)
     if any(d < 3 or d % 2 == 0 for d in distances):
         parser.error("All distances must be odd integers of at least 3.")
-    if any(p < 0 or p > 100 for p in rates):
-        parser.error("Physical rates must be whole percentages between 0 and 100.")
+    # The random stream is keyed by the rate in hundredths of a percent.
+    if any(not 0 <= p <= 100 or p != round(p, 2) for p in rates):
+        parser.error("Physical rates must be between 0 and 100 with at most two decimal places.")
     validate_small_code()
     args.out.mkdir(parents=True, exist_ok=True)
     for d in sorted(set(distances)):
@@ -440,6 +455,7 @@ run these in different terminals if you want to use multiple cores:
     python qec_union_find_and_slack.py run --full --percent 3 7 10 --out "Results_full"
     python qec_union_find_and_slack.py run --full --percent 4 5 11 --out "Results_full"
     python qec_union_find_and_slack.py run --full --percent 8 9 --out "Results_full"
+    python qec_union_find_and_slack.py run --full --percent 0.5 1.5 2.5 --out "Results_full"
 
 
 When all runs are finished, run this to plot the graphs:
