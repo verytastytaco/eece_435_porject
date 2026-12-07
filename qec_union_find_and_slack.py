@@ -41,8 +41,7 @@ is saved before the next starts and reused on subsequent runs.
 One .npz per point contains aligned shot arrays w_right, w_wrong, uf_weight,
 uf_failed plus scalar distance, percent, shots and seed. Right/wrong are
 relative to the sampled error. The plot command reads only these files.
-The plots against distance show 0.5%, 1.5%, 2.5%, 3%, 5%, 7%, 9%, and 12%
-when those results are available.
+The plots against distance include one panel for every saved error rate.
 
 decoder_summary.csv gives counts and weights. crossovers.csv reports the
 first sampled distance where mean εW* reaches mean Δ for each (p, ε).
@@ -74,7 +73,6 @@ EPSILON_PERCENT = (2, 5, 10, 20, 30, 50)
 STUDY_RATES = (3, 5, 7)  # Physical error rates for the multiplicative study.
 LOW_RATES = (0.5, 1.5, 2.5)
 FULL_RATES = (*range(2, 13), *LOW_RATES)
-PLOT_RATES = (*LOW_RATES, *STUDY_RATES, 9, 12)
 BATCH = 256              # Limit memory independently of the requested shot count.
 
 
@@ -325,18 +323,17 @@ def make_figures(folder, points, alpha, epsilon):
         plt.close(fig)
 
     rates = sorted({pt.percent for pt in points})
-    selected = [p for p in rates if p in PLOT_RATES] or rates
-    columns = 2 if len(selected) > 3 else 1
-    rows = (len(selected) + columns - 1) // columns
+    columns = 2 if len(rates) > 3 else 1
+    rows = (len(rates) + columns - 1) // columns
     # One panel per physical error rate keeps the six slack curves readable.
     for name, ylabel in [("epsilon_failure", "Worst-case logical failure probability"),
                          ("mean_gap", "Mean weight (qubits)"),
                          ("union_find_excess", "Weight above minimum (qubits)")]:
         fig, axes = plt.subplots(rows, columns, figsize=(7 * columns, 3 * rows),
                                  squeeze=False, layout="constrained")
-        for ax in axes.flat[len(selected):]:
+        for ax in axes.flat[len(rates):]:
             ax.set_visible(False)
-        for p, ax in zip(selected, axes.flat):
+        for p, ax in zip(rates, axes.flat):
             series = [pt for pt in points if pt.percent == p]
             ds = np.array([pt.distance for pt in series])
             best = np.array([pt.mean_best for pt in series])
