@@ -41,7 +41,8 @@ is saved before the next starts and reused on subsequent runs.
 One .npz per point contains aligned shot arrays w_right, w_wrong, uf_weight,
 uf_failed plus scalar distance, percent, shots and seed. Right/wrong are
 relative to the sampled error. The plot command reads only these files.
-The plots against distance include one panel for every saved error rate.
+The plots against distance include one panel per saved error rate, with
+up to four panels per PNG. Continuation images end in _2, _3, and so on.
 
 decoder_summary.csv gives counts and weights. crossovers.csv reports the
 first sampled distance where mean εW* reaches mean Δ for each (p, ε).
@@ -323,37 +324,41 @@ def make_figures(folder, points, alpha, epsilon):
         plt.close(fig)
 
     rates = sorted({pt.percent for pt in points})
-    columns = 2 if len(rates) > 3 else 1
-    rows = (len(rates) + columns - 1) // columns
-    # One panel per physical error rate keeps the six slack curves readable.
-    for name, ylabel in [("epsilon_failure", "Worst-case logical failure probability"),
-                         ("mean_gap", "Mean weight (qubits)"),
-                         ("union_find_excess", "Weight above minimum (qubits)")]:
-        fig, axes = plt.subplots(rows, columns, figsize=(7 * columns, 3 * rows),
-                                 squeeze=False, layout="constrained")
-        for ax in axes.flat[len(rates):]:
-            ax.set_visible(False)
-        for p, ax in zip(rates, axes.flat):
-            series = [pt for pt in points if pt.percent == p]
-            ds = np.array([pt.distance for pt in series])
-            best = np.array([pt.mean_best for pt in series])
-            if name == "epsilon_failure":
-                for e in EPSILON_PERCENT:
-                    plot_rates(ax, ds, [pt.epsilon_failures[e] for pt in series],
-                               [pt.shots for pt in series], f"ε = {e/100:g}")
-            elif name == "mean_gap":
-                ax.plot(ds, [pt.mean_gap for pt in series], "ko-", label="Mean gap Δ")
-                for e in EPSILON_PERCENT:
-                    ax.plot(ds, e / 100 * best, ".--", label=f"ε = {e/100:g}")
-            else:
-                ax.plot(ds, [pt.mean_excess for pt in series], "o-", label="Mean UF excess")
-                ax.plot(ds, [pt.max_excess for pt in series], ".:", label="Largest observed")
-                ax.plot(ds, alpha * ds, "--", label=f"αd (α = {alpha:g})")
-                ax.plot(ds, epsilon * best, "-.", label=f"Mean εW* (ε = {epsilon:g})")
-            ax.set(title=f"Physical bit-flip rate p = {p:g}%", xlabel="Code distance d", ylabel=ylabel)
-            ax.grid(alpha=0.2)
-            ax.legend(ncol=2, fontsize=8)
-        save(fig, f"{name}.png")
+    panels_per_image = 4
+    columns = 2 if len(rates) >= panels_per_image else 1
+    # One panel per physical error rate, ordered from lowest to highest.
+    for start in range(0, len(rates), panels_per_image):
+        image_rates = rates[start:start + panels_per_image]
+        rows = (len(image_rates) + columns - 1) // columns
+        suffix = f"_{start // panels_per_image + 1}" if start else ""
+        for name, ylabel in [("epsilon_failure", "Worst-case logical failure probability"),
+                             ("mean_gap", "Mean weight (qubits)"),
+                             ("union_find_excess", "Weight above minimum (qubits)")]:
+            fig, axes = plt.subplots(rows, columns, figsize=(7 * columns, 3 * rows),
+                                     squeeze=False, layout="constrained")
+            for ax in axes.flat[len(image_rates):]:
+                ax.set_visible(False)
+            for p, ax in zip(image_rates, axes.flat):
+                series = [pt for pt in points if pt.percent == p]
+                ds = np.array([pt.distance for pt in series])
+                best = np.array([pt.mean_best for pt in series])
+                if name == "epsilon_failure":
+                    for e in EPSILON_PERCENT:
+                        plot_rates(ax, ds, [pt.epsilon_failures[e] for pt in series],
+                                   [pt.shots for pt in series], f"ε = {e/100:g}")
+                elif name == "mean_gap":
+                    ax.plot(ds, [pt.mean_gap for pt in series], "ko-", label="Mean gap Δ")
+                    for e in EPSILON_PERCENT:
+                        ax.plot(ds, e / 100 * best, ".--", label=f"ε = {e/100:g}")
+                else:
+                    ax.plot(ds, [pt.mean_excess for pt in series], "o-", label="Mean UF excess")
+                    ax.plot(ds, [pt.max_excess for pt in series], ".:", label="Largest observed")
+                    ax.plot(ds, alpha * ds, "--", label=f"αd (α = {alpha:g})")
+                    ax.plot(ds, epsilon * best, "-.", label=f"Mean εW* (ε = {epsilon:g})")
+                ax.set(title=f"Physical bit-flip rate p = {p:g}%", xlabel="Code distance d", ylabel=ylabel)
+                ax.grid(alpha=0.2)
+                ax.legend(ncol=2, fontsize=8)
+            save(fig, f"{name}{suffix}.png")
 
     fig, ax = plt.subplots(figsize=(8, 5), layout="constrained")
     for d in sorted({pt.distance for pt in points}):
@@ -401,7 +406,7 @@ def main(argv=None):
     run.add_argument("--shots", type=int, help="Override the shots per (d, p).")
     for cmd in (check, run):
         cmd.add_argument("--seed", type=int, default=435, help="Seed for the noise samples.")
-    plot = commands.add_parser("plot", help="Create two CSV tables and four figures from saved shots.")
+    plot = commands.add_parser("plot", help="Create CSV tables and figures from saved shots.")
     plot.add_argument("--alpha", type=float, default=0.25, help="α for the excess-weight comparison.")
     plot.add_argument("--epsilon", type=float, default=0.2, help="ε for the excess-weight comparison.")
     for cmd in (check, run, plot):
